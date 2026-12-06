@@ -2,6 +2,7 @@
 r"""백물어 번역 정리 (2026-12-06) — 하스피 번역 my files/번역/hyaku_*.tsv(읽기만) + 전프로젝트 기본 규칙 → work/tr/ko.tsv (빌더 입력)
   규칙(고친 것은 work/tr/changes.tsv 에 전부 기록):
     1 거센소리 — qa.py 가 찾은 «예사소리 첫 글자 이름»(도쿄·지바·기타노…)을 그 줄에서 거센소리로(하스피 규칙 feedback_jp_name_romanization)
+    1b 머리글자+선생님 붙여 쓰기(I선생님) · 東京 은 «도쿄» 그대로(하스피 12-06)
     2 한자 병기 «한글(漢字)» 괄호 지움(하스피 12-01 기본 규칙)
     3 손 고침표 work/tr/manual.tsv (번호·바꿀 것·바꾼 것·까닭) — 원문 『』 를 '…' 로 바꾼 줄 되돌림 등
     4 빠진 줄(男/女) = work/tr/manual.tsv 의 «+» 줄
@@ -52,6 +53,11 @@ def main():
             new = re.sub(r'(?<![가-힣])' + a, b, r[3])
             if new != r[3]:
                 ch.append((num, '거센소리', a, b)); r[3] = new
+    # 1b 머리글자 + 선생님 붙여 쓰기(하스피 12-06 «I 선생님 → I선생님»)
+    for num, r in rows.items():
+        new = re.sub(r'([A-ZＡ-Ｚ]) 선생님', r'\1선생님', r[3])
+        if new != r[3]:
+            ch.append((num, '머리글자선생님', 'X 선생님', 'X선생님')); r[3] = new
     # 2 한자 병기
     for num, r in rows.items():
         for m in HANJA_PAREN.findall(r[3]):
