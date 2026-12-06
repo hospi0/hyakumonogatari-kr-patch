@@ -152,6 +152,12 @@ def allow(q, s, k, dt, cap):
 def render(img, disp, hgt, lines, w):
     if not lines:
         return img
+    if isinstance(lines, tuple) and lines and lines[0] == 'CARD':     # 화면에 박힌 글 → movcard 가 지우고 한글로
+        import movcard
+        img = movcard.render(img, lines)
+        lines = lines[3]
+        if not lines:
+            return img
     px, line, band = STYLE[w]
     F = ImageFont.truetype(FONT, px); d = ImageDraw.Draw(img)
     y = hgt - band // 2 - (len(lines) - 1) * line // 2
@@ -198,8 +204,12 @@ def burn(src, cues, last=None, log=print):
     caps = [max(env[r], bucket_peak(fb, dt, 307200.0 * r), CAP_MIN if r == 0.95 else 0) for r in RATES]
     qs = [0.0] * len(RATES)
     sc = split_cues(cues, disp)
+    import movcard
+    sc = movcard.cues(os.path.basename(src)[:-4], sc, dt, band)
     A, B = (tm1.Decoder(), tm1.Decoder()) if b16 else (tm1.GDecoder(), tm1.GDecoder())   # ★24비트 = 게임 모델(좌우 화소)
     out = []; extra = 0; t0 = time.time(); prev_lines = None; nre = dropped = over = oob = 0
+    nsoft = 0
+    carry = band        # 넓은 띠(글 카드)로 고친 뒤엔 원본과 다시 같아질 때까지 그 띠 유지
     n = len(fr_all) if last is None else min(last, len(fr_all))
     for k in range(n):
         off, b = fr_all[k]
@@ -207,11 +217,12 @@ def burn(src, cues, last=None, log=print):
         q0 = qs; qs = [max(0.0, q + fb[k] - 307200.0 * r * dt) for q, r in zip(qs, RATES)]   # 바꾸지 않은 프레임이면 이대로
         c = next((c for c in sc if c[0] <= t < c[1]), None)
         lines = c[2] if c else None
+        cband = max(c[3] if c and len(c) > 3 else band, carry)   # 화면 글 카드(movcard)는 띠를 글자 위까지 넓힘
         if is_real(b):
             if lines is None and A.frame is not None and B.frame is not None:
                 same = B.frame == A.frame and (b16 or B.dframe == A.dframe)
                 if same or tm1.header(b)['kflags'] & tm1.FLAG_KEYFRAME:
-                    A.decode(b); B.decode(b); out.append(b); prev_lines = None
+                    A.decode(b); B.decode(b); out.append(b); prev_lines = None; carry = band
                     continue
             prevB = copy.deepcopy(B.frame) if B.frame else None
             prevBd = copy.deepcopy(getattr(B, 'dframe', None)) if B.frame else None
@@ -224,12 +235,12 @@ def burn(src, cues, last=None, log=print):
                 continue
             prevB = copy.deepcopy(B.frame); prevBd = copy.deepcopy(getattr(B, 'dframe', None))
             fr = make_inter(template, comp)
-        nw = len(A.frame[0]); y0 = hgt - band
+        nw = len(A.frame[0]); y0 = hgt - cband
         cur = [list(r) for r in A.frame]; curd = None if b16 else [list(r) for r in A.dframe]
         if prevB is None:
             prevB = [[0] * nw for _ in range(hgt)]; prevBd = [[0] * nw for _ in range(hgt)]
         limit = int(min(buf, len(b) + allow_multi(q0, fb, k, dt, caps)))
-        tol = None; coarse = 0; use = lines
+        tol = None; coarse = 0; use = lines; soft = 0
         while True:
             if b16:
                 img = render(Image.frombytes('RGB', (disp, hgt), tm1.to_rgb(A.frame, True)), disp, hgt, use, disp); px = img.load()
@@ -238,7 +249,11 @@ def burn(src, cues, last=None, log=print):
                 E = tm1band.BandEnc(A.tab, A.key[0], True, fr.bw, fr.bt, y0, tol, coarse)
                 bops, bcb = E.encode([list(r) for r in cur], prevB, tg, fr.key)
             else:
-                img = render(Image.frombytes('RGB', (disp, hgt), tm1.game_rgb(A.frame, A.dframe)), disp, hgt, use, disp)
+                base = Image.frombytes('RGB', (disp, hgt), tm1.game_rgb(A.frame, A.dframe))
+                if soft:     # 버퍼 한도가 꽉 찬 키프레임 — 띠 안 바탕만 흐리게 해서 바이트를 줄임(2026-12-06 백물어 099)
+                    from PIL import ImageFilter
+                    bb = base.crop((0, y0, disp, hgt)).filter(ImageFilter.GaussianBlur(soft)); base.paste(bb, (0, y0))
+                img = render(base, disp, hgt, use, disp)
                 px = img.load()
                 tg = [[(px[2 * x, y], px[2 * x + 1, y]) for x in range(nw)] for y in range(hgt)]
                 E = tm1band.BandEnc24G(A.tab, A.key[0], False, fr.bw, fr.bt, y0, tol, coarse)
@@ -256,6 +271,10 @@ def burn(src, cues, last=None, log=print):
                 coarse += 1
             elif len(nb) <= buf:
                 over += len(nb) > limit; break
+            elif not b16 and soft < 6:
+                soft += 1; nsoft += soft == 1
+            elif len(nb) <= buf:
+                over += len(nb) > limit; break
             else:
                 raise SystemExit('⛔ %s 프레임 %d: %d B > 버퍼 %d' % (src, k, len(nb), buf))
         oob += getattr(E, 'oob', 0)
@@ -265,10 +284,13 @@ def burn(src, cues, last=None, log=print):
         extra += len(nb) - len(b); nre += 1
         qs = [max(0.0, q + fb[k] + len(nb) - len(b) - 307200.0 * r * dt) for q, r in zip(q0, RATES)]
         out.append(nb); prev_lines = use
+        carry = band if (B.frame == A.frame and (b16 or B.dframe == A.dframe)) else max(carry, cband)
         if k % 300 == 0:
             log('  %s %d/%d %.0fs' % (os.path.basename(src), k, n, time.time() - t0))
     out += [b for _, b in fr_all[n:]]
-    return out, dict(nre=nre, dropped=dropped, over=over, oob=oob)
+    if nsoft:
+        log('  띠 바탕 흐림 %d 프레임(버퍼 한도 키프레임)' % nsoft)
+    return out, dict(nre=nre, dropped=dropped, over=over, oob=oob, soft=nsoft)
 
 
 def write_avi(src, frames_new, dst):
@@ -349,7 +371,7 @@ def one(job):
         dst = os.path.join(OUT, nm + '.AVI')
         a, b = write_avi(src, fs, dst)
         return '%-9s 다시 짠 %d · 바탕 얼림 %d · 버퍼 넘김 %d · 범위 밖 %d · %d → %d B (%+.1f%%) · %.0fs' % (
-            nm, st['nre'], st['dropped'], st['over'], st['oob'], a, b, (b / a - 1) * 100, time.time() - t0)
+            nm, st['nre'], st['dropped'], st['over'], st['oob'], a, b, (b / a - 1) * 100, time.time() - t0) + (' · 띠 흐림 %d' % st['soft'] if st.get('soft') else '')
     except BaseException as e:
         import traceback
         return '⛔%s %s %s' % (nm, type(e).__name__, traceback.format_exc()[-600:])
