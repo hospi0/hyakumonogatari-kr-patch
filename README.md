@@ -7,9 +7,9 @@
 
 ## 폴더
 
-- `tools/` — 추출·빌드·그림 글자·동영상 자막·이름 입력 훅·배포 스크립트 (`build.py` 빌더, `gfx_kr.py` 그림 글자, `movsub.py` 동영상 자막, `name_hook.py` 이름 입력 자모 조합, `make_dist.py` 배포 묶음)
+- `tools/` — 추출·빌드·그림 글자·동영상 자막·이름 입력 훅·배포 스크립트 (`build.py` 빌더, `gfx_kr.py` 그림 글자, `movsub.py` 동영상 자막, `name_hook.py` 이름 입력 자모 조합, `vs_hook.py` 해설 음성 자막 훅, `make_dist.py` 배포 묶음)
 - `work/tr/` — 번역(ko.tsv)·손 수정(manual.tsv)·이름(names.tsv)
-- `work/gfx_kr/*.tsv` — 그림 글자 번역, `work/movies/sub*.tsv` — 동영상 자막
+- `work/gfx_kr/*.tsv` — 그림 글자 번역, `work/movies/sub*.tsv` — 동영상 자막, `work/voicesub/sub*.tsv` — 해설 음성 자막(15편)
 - `docs/` — 조사·작업 기록
 
 원본 게임 데이터(ROM·그림·음성·영상)는 들어 있지 않습니다.

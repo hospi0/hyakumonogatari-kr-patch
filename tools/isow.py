@@ -46,10 +46,23 @@ def patch(n, dst, files, log=print):
     assert all(r[0].endswith('.CDA') for r in audio), [r[0] for r in audio if not r[0].endswith('.CDA')]
     FILES_END = max(r[3] + (r[4] + 2047) // 2048 for r in recs.values() if r[3] < TRACK)
     assert FILES_END + GAP == TRACK, ('뒷간격이 150 이 아님', FILES_END, TRACK)
+    # 새 파일(2026-12-06 해설 자막 TEXT.DAT): 부모 디렉터리 마지막 기록 뒤에 기록 하나 추가(이름순 맨 끝일 때만, 섹터 안 자리)
+    newrec = {}
+    for name in sorted(k for k in files if k not in recs):
+        par, nm = name.rsplit('/', 1)
+        sib = [r for r in recs.values() if r[0].rsplit('/', 1)[0] == par]
+        assert sib and all(r[0].rsplit('/', 1)[1] < nm for r in sib), ('새 파일은 이름순 맨 끝만', name)
+        last = max(sib, key=lambda r: (r[1], r[2]))
+        d = disc.rd(f, last[1], 2048); pos = last[2] + d[last[2]]
+        nb = (nm + ';1').encode('ascii'); L = 33 + len(nb) + (1 - len(nb) % 2)
+        assert pos + L <= 2048 and not any(d[pos:pos + L]), ('디렉터리 섹터 자리 없음', name)
+        r = bytearray(d[last[2]:last[2] + 33]); r[0] = L; r[32] = len(nb); r += nb + bytes(L - 33 - len(nb))
+        newrec[name] = (last[1], pos, bytes(r))
+        recs[name] = (name, last[1], pos, 0, 0)
     plan = {}; cur = FILES_END
-    for name, data in sorted(files.items()):
+    for name, data in sorted(files.items(), key=lambda kv: (kv[0] in newrec, kv[0])):
         _, dl, di, lba, size = recs[name]
-        if (len(data) + 2047) // 2048 <= (size + 2047) // 2048:
+        if name not in newrec and (len(data) + 2047) // 2048 <= (size + 2047) // 2048:
             plan[name] = lba
         else:
             plan[name] = cur; cur += (len(data) + 2047) // 2048
@@ -67,6 +80,10 @@ def patch(n, dst, files, log=print):
             for k in range(k_n):
                 o.seek((lba + k) * 2352); o.write(sector(lba + k, data[k * 2048:(k + 1) * 2048].ljust(2048, b'\0')))
         dirs = {}
+        for name, (dl, pos, r) in newrec.items():
+            if dl not in dirs:
+                o.seek(dl * 2352 + 16); dirs[dl] = bytearray(o.read(2048))
+            dirs[dl][pos:pos + len(r)] = r
 
         def setrec(name, lba, size):
             _, dl, di, _, _ = recs[name]
@@ -96,6 +113,8 @@ def patch(n, dst, files, log=print):
         for r in audio:
             assert nrec[r[0]][3] == r[3] + grow
         assert os.path.getsize(dst) == newsec * 2352
-    moved = sorted(k for k in files if plan[k] != recs[k][3])
+    moved = sorted(k for k in files if plan[k] != recs[k][3] and k not in newrec)
+    if newrec:
+        log('  새 파일 %d: %s' % (len(newrec), ' '.join(sorted(newrec))))
     log('트랙 1: %d → %d섹터(+%d) · 바뀐 파일 %d(제자리 %d · 끝으로 옮김 %d)' % (TRACK, newsec, grow, len(files), len(files) - len(moved), len(moved)))
     return grow, plan

@@ -8,6 +8,8 @@ r"""백물어 한글 빌더 (2026-12-06)
      ★시계 다시 맞춤: 찍기 시간 = 줄×18×속도 → 늘어난 만큼 뒤 명령 시각을 민다(찍는 도중 명령은 비례) — docs §이야기 진행 엔진
   3) 사당 소녀 OSAYO.DAT · 이야기 제목 TXT_OPT.DAT · 0.BIN 메뉴(2칸)·남녀(1칸)
   4) 그림 글자(OPENING 29·이야기 SCL 19) · 자막 영상 35편
+  4b) 해설 음성 자막(tools/vs_hook.py, work/voicesub/sub.tsv): 해설 이야기 TEXT.DAT(새 파일, 'SUB1') · 훅 코드 KANJI.FON 남는 칸 ·
+      0.BIN slSynch 리터럴·깃발·텍스처 표 칸
   5) 트랙 1 다시 쓰기 tools/isow.py(커진 파일은 파일 영역 끝으로, 트랙 1 늘림, .CDA·PVD 같이 밀기)
   python tools/build.py            검사만(파일 안 씀) — 표·크기·시각 검산 보고
   python tools/build.py --write    work/build/ 에 트랙 01 두 장 (★하스피 허락 뒤에만)
@@ -15,7 +17,7 @@ r"""백물어 한글 빌더 (2026-12-06)
 import collections, csv, hashlib, json, os, struct, sys
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
-import bdf, disc, evd, jis, layout as L, name_hook as NH, namein_kr
+import bdf, disc, evd, jis, layout as L, name_hook as NH, namein_kr, vs_hook as VS
 
 EOL, EOP, W = 0x004F, 0x0056, 18
 TEXT_MAX = 0x2B1800 - 0x2AA000          # 30,720 B (RAM 0x2AA000 대사 → 0x2B1800 명령 파일 시작)
@@ -24,6 +26,8 @@ INSTR_ORIG_MAX = 9856                    # 원본 최대 — 넘으면 보고
 GAL = r'C:\claude\utils\font\Galmuri-v2.40.3\Galmuri14.bdf'
 NAME_J0, NAME_CODE_CELLS = 6418, 400     # 빈 칸 가장 긴 연속 구간(6418~6989, 572칸) 앞쪽 — 자모 40 + 코드·표 ≤ 400칸(12.8KB)
 NAME_INFO = {}
+VS_INFO = {}
+VS_CELLS = 64                            # 해설 자막 훅 코드·표(약 1.8KB) — 한글 배정 뒤 남는 칸 중 가장 높은 연속 구간
 D3 = {'004', '011', '020', '026', '032', '047', '055', '061', '064', '071', '077', '084', '091', '096'}
 OUT = os.path.join(ROOT, 'work', 'build')
 LOG = []
@@ -91,6 +95,15 @@ def make_font(hangul):
     assert len(bl) <= NAME_CODE_CELLS * 32, ('이름 코드 넘침', len(bl))
     o = (NAME_J0 + 40) * 32; fon[o:o + len(bl)] = bl
     NAME_INFO.update(entry=P['labels']['entry'], size=len(bl))
+    # 해설 자막 훅: 한글 배정 뒤 남는 칸(배정을 안 흔들게)에서 가장 높은 연속 VS_CELLS 칸
+    left = sorted(set(free[len(hangul):]))
+    runs = [c for c in left if all(c + k in left for k in range(VS_CELLS))]
+    assert runs, '해설 자막 훅 칸 없음'
+    c0 = runs[-1]; vbase = NH.FONT_BASE + c0 * 32
+    vb, VL = VS.blob(vbase)
+    assert len(vb) <= VS_CELLS * 32, ('자막 훅 넘침', len(vb))
+    fon[c0 * 32:c0 * 32 + len(vb)] = vb
+    VS_INFO.update(entry=VL['entry'], cell=c0, size=len(vb))
     log('글꼴: 한글 %d자(KS 2350 전부 — 이름 입력용) + 자모 40 + 이름 조합 코드 %d B → 원문이 안 쓰는 한자 칸(빈 칸 %d 중)' % (
         len(hangul), len(bl), len(free) + len(rsv)))
     return bytes(fon), cmap
@@ -109,6 +122,7 @@ def encoder(cmap):
         if jis.j2u(c) != ch or c in (EOL, EOP):
             raise SystemExit('⛔ 글자 «%s» 코드 %X 쓸 수 없음' % (ch, c))
         return c
+    enc.cmap = cmap
     return enc
 
 
@@ -318,6 +332,8 @@ def records(rows, enc, idx):
     t0 = NH.TABLE - 0x06004000
     m[t0:t0 + 408] = namein_kr.table(bytes(m[t0:t0 + 408]), NAME_J0)
     ho = NH.patch_bin(m); st = NH.stub(NAME_INFO['entry']); m[ho:ho + len(st)] = st
+    if VS_INFO.get('stories'):
+        VS.patch_0bin(m, VS_INFO['entry'], VS_INFO['stories'])
     out['/0.BIN'] = bytes(m)
     for h in hold:
         log('  ⏸ 칸 넘침이라 원문 유지: %s %d자 > %d «%s»' % h)
@@ -362,6 +378,8 @@ def main():
             hangul |= {ch for ch in rows[e['pos']][3] if '가' <= ch <= '힣'}
     for e in idx['rec'] + idx['menu']:
         hangul |= {ch for ch in rows[e['pos']][3] if '가' <= ch <= '힣'}
+    for r in VS.load_subs():
+        hangul |= {ch for ch in r[4] if '가' <= ch <= '힣'}
     fon, cmap = make_font(hangul)
     enc = encoder(cmap)
     files = [{'/KANJI.FON': fon}, {'/KANJI.FON': fon}]
@@ -370,6 +388,16 @@ def main():
         files[n].update(story(n, p, by[(n, p)], rows, enc, stat))
     log('이야기 %d편(3D %d편 포함, EVD 0x14 %d개) · 배치 %s · 나눈 화면 %d · 시계 최대 +%d프레임' % (
         len(use), len(D3), stat['EVD 명령'], {k[5:]: v for k, v in stat.items() if k.startswith('mode_')}, stat['나눈 화면'], stat['밀린 프레임 최대']))
+    vsf, VS_INFO['stories'] = VS.build_files(enc, log=log)
+    if VS_INFO['stories']:
+        log('해설 자막 훅 %d B @ 글꼴 칸 %d(0x%08X) · 진입 0x%08X · 이야기 %s' % (
+            VS_INFO['size'], VS_INFO['cell'], NH.FONT_BASE + VS_INFO['cell'] * 32, VS_INFO['entry'], VS_INFO['stories']))
+    for n in (0, 1):
+        files[n].update(vsf[n])
+    if '--vs-preview' in sys.argv:
+        pv = VS.preview(fon, {**vsf[0], **vsf[1]}, os.path.join(ROOT, 'work', 'voicesub', 'preview'),
+                        bg=os.path.join(ROOT, 'work', 'mem', 'voicesub', 'nbg1.png'))
+        log('해설 자막 미리보기 %d장 → work/voicesub/preview/' % len(pv))
     rec = records(rows, enc, idx)
     for n in (0, 1):
         files[n].update(rec); files[n].update(media(n))
