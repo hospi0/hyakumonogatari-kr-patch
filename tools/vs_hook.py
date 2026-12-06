@@ -37,6 +37,14 @@ TW, TH, LINE = 296, 34, 18
 STRIDE = TW // 2
 POS_Y = 84                          # 화면 가운데(112)에서 아래로 — 텍스처 가운데 y = 196 (아래 여백 11px)
 MAGIC = 0x53554231
+# 18번 이야기 «거울 글» 켬/끔(2026-12-06 하스피 «z, 다음 쪽부터»): 원본은 이야기 번호 == 18 이면 글자를 좌우로 뒤집어 그림
+#   (0x06006A72 글자 그리기 · 0x0600F964 넘김 아이콘 위치, 둘 다 CMP/EQ #0x12,R0). 훅이 Z(SGL 패드 push 비트 4, 0 = 눌림)로 깃발을 바꾸고,
+#   쪽 찍는 중(0x0608B8B1 = 1)이 아닐 때만 두 비교값 바이트를 0x12(거울)/0x7F(맞는 이야기 없음 = 바로)로 다시 쓴다 → 다음 쪽부터.
+#   이야기가 바뀌면 거울 켬(원본대로)으로 되돌림. SH-2 캐시는 명령·자료 통합형이라 바이트 쓰기가 바로 반영된다.
+STORY = 0x0608BD10
+PERPTR = 0x0604C62C                 # SGL 패드 자료 포인터(+2 눌림, +4 새로 눌림 — 0 = 눌림)
+PRINTING = 0x0608B8B1
+MIR_IMM = (0x06006A73, 0x0600F965)
 NL, END = 0xFFFE, 0xFFFF
 
 ASM = r'''
@@ -50,6 +58,41 @@ entry:
   mov.l r13,@-r15
   mov.l r14,@-r15
   mov.l #VARS,r14
+  mov.l #%(STORY)d,r1
+  mov.l @r1,r2
+  mov.l @(28,r14),r0
+  cmp/eq r2,r0
+  bt mst
+  mov.l r2,@(28,r14)
+  mov #1,r0
+  mov.l r0,@(24,r14)
+mst:
+  mov.l #%(PERPTR)d,r1
+  mov.l @r1,r1
+  mov.w @(4,r1),r0
+  mov #16,r3
+  tst r3,r0
+  bf mnp
+  mov.l @(24,r14),r0
+  mov #1,r3
+  xor r3,r0
+  mov.l r0,@(24,r14)
+mnp:
+  mov.l #%(PRINTING)d,r1
+  mov.b @r1,r0
+  tst r0,r0
+  bf mend
+  mov.l @(24,r14),r0
+  tst r0,r0
+  mov #18,r0
+  bf mput
+  mov #127,r0
+mput:
+  mov.l #%(MIRA)d,r1
+  mov.b r0,@r1
+  mov.l #%(MIRB)d,r1
+  mov.b r0,@r1
+mend:
   mov.l #%(SUBDATA)d,r8
   mov.l @r8,r0
   mov.l #%(MAGIC)d,r1
@@ -366,13 +409,14 @@ def sptab():
 
 def blob(base):
     """코드 + 변수·SPR_ATTR·위치·펼침 표 → (bytes, 정보)"""
-    vars_ = struct.pack('>6I', 0, 0, 0xFFFFFFFF, 0, 0, 0)            # id·k·cur·last·saved·raised
+    vars_ = struct.pack('>9I', 0, 0, 0xFFFFFFFF, 0, 0, 0, 1, 0, 0)   # id·k·cur·last·saved·raised · 거울 켬·마지막 이야기·(예비)
     attr = struct.pack('>5H', 0, 0x0088, LUT_V >> 3, 0, 0x0002) + b'\0\0'
     pos = struct.pack('>4i', 0, POS_Y << 16, 160 << 16, 1 << 16)
     datas = (vars_, attr, pos, sptab())
     P = dict(SUBDATA=SUBDATA, MAGIC=MAGIC, CLOCK=CLOCK, PRISA=PRISA, PUSHUNIT=PUSHUNIT, TEXPTR=TEXPTR, TEXX=TEXX,
              DISPSPR=DISPSPR, POPM=POPM, SLSYNCH=SLSYNCH, TEX=0x25C00000 + TEX_V, TEXL=TW * TH // 8,
-             LUT=0x25C00000 + LUT_V, ROWB=LINE * STRIDE, TW=TW, STRIDE=STRIDE, FONT=FONT)
+             LUT=0x25C00000 + LUT_V, ROWB=LINE * STRIDE, TW=TW, STRIDE=STRIDE, FONT=FONT,
+             STORY=STORY, PERPTR=PERPTR, PRINTING=PRINTING, MIRA=MIR_IMM[0], MIRB=MIR_IMM[1])
     lay = {n: 0 for n in DATA_NAMES}
     for _ in range(4):
         txt = far(ASM % P)
@@ -400,6 +444,8 @@ def patch_0bin(m, entry, stories):
     """0.BIN 바이트열 m(bytearray) 에: slSynch 리터럴 → entry · 자막 넣은 해설 이야기 깃발 0(TEXT.DAT 없으면 GFS 오류 — 넣은 것만) · 텍스처 표 칸"""
     o = SYNC_LIT - 0x06004000
     assert struct.unpack_from('>I', m, o)[0] == SLSYNCH, hex(struct.unpack_from('>I', m, o)[0])
+    for a in MIR_IMM:
+        assert m[a - 0x06004000 - 1:a - 0x06004000 + 1] == bytes.fromhex('8812'), hex(a)
     struct.pack_into('>I', m, o, entry)
     for s in stories:
         assert s in NARR
@@ -466,6 +512,9 @@ def test():
     for k, v in enumerate(bl):
         mem.w8(base + k, v)
     mem.w32(TEXPTR, 0x06069270); mem.w16(PRISA, 0x0506)
+    mem.w32(PERPTR, 0x0604C868); mem.w16(0x0604C86A, 0xFFFF); mem.w16(0x0604C86C, 0xFFFF)
+    for a in MIR_IMM:
+        mem.w8(a - 1, 0x88); mem.w8(a, 0x12)
     # 자막 셋: 두 줄 · 한 줄(공백 섞임) · 한 줄 꽉
     import random
     random.seed(3)
@@ -519,6 +568,21 @@ def test():
             ok &= mem.r16(PRISA) == 0x0506
         ok &= calls_log[-1] == 'sync'
         print('시계 %4d 보임 %s → %s %s' % (clock, vis, 'OK' if ok else '틀림', [c if isinstance(c, str) else c[:5] for c in calls_log]))
+        bad += not ok
+    # 거울 켬/끔: (이야기, Z 새로 눌림, 찍는 중) → 기대 비교값
+    def step(story, z, printing):
+        mem.w32(STORY, story); mem.w16(0x0604C86C, 0xFFEF if z else 0xFFFF); mem.w8(PRINTING, printing)
+        regs = [0] * 16; regs[15] = 0x060FE000
+        try:
+            sh2sim.run(mem, L['entry'], regs=regs, calls=calls, stop=0xDEAD0000)
+        except StopIteration:
+            pass
+        return [mem.r8(a) for a in MIR_IMM]
+    seq = [((18, 0, 0), 0x12), ((18, 1, 1), 0x12), ((18, 0, 1), 0x12), ((18, 0, 0), 0x7F), ((18, 0, 0), 0x7F),
+           ((18, 1, 0), 0x12), ((18, 1, 0), 0x7F), ((5, 0, 0), 0x12), ((18, 0, 0), 0x12)]
+    for (st, z, pr), want in seq:
+        got = step(st, z, pr); ok = got == [want, want]
+        print('거울 이야기 %d Z %d 찍는중 %d → %s %s' % (st, z, pr, [hex(g) for g in got], 'OK' if ok else '틀림'))
         bad += not ok
     print('틀림 %d' % bad)
     return bad
